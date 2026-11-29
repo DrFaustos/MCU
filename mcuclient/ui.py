@@ -43,6 +43,7 @@ from . import icons as _icons
 from .config import LAYOUT_LABELS, Config
 from .h323_gateway import H323Gateway
 from .log import get_logger
+from .media_devices import LevelProbe
 from .sip_engine import CallState, Participant, SipEngine
 
 log = get_logger("ui")
@@ -395,6 +396,7 @@ if QT_AVAILABLE:
                              "нулевыми. Причина в журнале (Доктор → журнал).")
             if hints:
                 self.info.setText("\n".join(hints))
+            self._probe = LevelProbe()
             self._timer = QtCore.QTimer(self)
             self._timer.setInterval(50)
             self._timer.timeout.connect(self._tick)
@@ -432,6 +434,13 @@ if QT_AVAILABLE:
 
         def _tick(self) -> None:
             level = self.engine.read_mic_level() if self._opened else 0.0
+            shown = self._probe.sample(level)
+            if shown is not None:
+                # Значение в логе ~раз в секунду, пока окно открыто:
+                # «вечный ноль» и «тишина в комнате» различимы постфактум
+                # без живого просмотра (порт h323 31d2952-era репорт).
+                log.info("mic-monitor: level=%.3f opened=%s", shown,
+                         self._opened)
             self._levels.append(level)
             self._levels.pop(0)
             self._peak = max(self._peak * 0.98, level)
