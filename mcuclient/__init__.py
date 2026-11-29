@@ -8,7 +8,7 @@
 # котором на самом деле sip-код, и никакое имя артефакта не спасёт.
 PROTOCOL_VARIANT = "sip"
 
-__version__ = "0.3.5"
+__version__ = "0.3.6"
 
 
 def version_string() -> str:
