@@ -212,3 +212,30 @@ jobs:
           prerelease: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Пранинг ПОСЛЕ создания релиза: прежний шаг в preflight гонялся до
+      # создания собственного релиза и при конкурентных пушах тегов
+      # (v0.3.4-sip // v0.3.5-sip, 2026-11-24) не видел ещё не созданный
+      # релиз-побратима — линия sip временно доехала до 4. Здесь новый
+      # релиз точно есть: оставляем 3 самых свежих, лишние DELETE с
+      # проверкой HTTP-кода; осечка красит job (молчаливых призраков нет).
+      - name: Prune this line to newest 3 (post-create, self-healing)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VAR="${{ needs.preflight.outputs.variant }}"
+          EXTRA=$(curl -s -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -r --arg var "$VAR" 'select(type == "array") | .[] | select((.tag_name | endswith("-" + $var)) or ($var == "sip" and (.tag_name | test("^v[0-9.]+$")))) | "\(.created_at) \(.id) \(.tag_name)"' \
+            | sort -r | tail -n +4)
+          if [ -n "$EXTRA" ]; then
+            echo "$EXTRA" | while read -r _ ID TAG; do
+              RC=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$ID")
+              echo "prune $TAG (id $ID) -> HTTP $RC"
+              [ "$RC" = "204" ] || exit 1
+            done
+          fi
+          echo "линия $VAR снова в пределах 3 релизов"
