@@ -1,5 +1,5 @@
 {
-  "run_at": "2026-11-24 06:08:18 +0400",
+  "run_at": "2026-11-24 06:55:20 +0400",
   "verdicts": [
     {
       "name": "(а) камера: картинка в зоне превью живая (после выкл->вкл)",
@@ -24,7 +24,7 @@
     {
       "name": "(в) тон 440 Гц двигает монитор на двух микрофонах",
       "ok": true,
-      "detail": "boot/default: фон 0px/0.000lvl → тон 10295px/0.240lvl | mic1 [№0 'pipewire' getTxLevel=True звук=реальный]: фон 0px/0.000lvl → тон 9337px/0.250lvl | mic2 [№1 'default' getTxLevel=True звук=реальный]: фон 0px/0.000lvl → тон 9275px/0.250lvl; живых раундов 3 из 2; самопрослушивание в логе: есть (отключений при закрытиях: 0); тон digital; watcher: ['Ryzen HD Audio Controller Stereo Microphone', 'Ryzen HD Audio Controller Digital Microphone']"
+      "detail": "boot/default: фон 0px/0.000lvl → тон 8089px/0.250lvl | mic1 [№0 'pipewire' getTxLevel=True звук=реальный]: фон 0px/0.000lvl → тон 8380px/0.230lvl | mic2 [№1 'default' getTxLevel=True звук=реальный]: фон 0px/0.000lvl → тон 9597px/0.250lvl; живых раундов 3 из 2; самопрослушивание: снято 5, нечего снимать 5; тон digital; watcher: ['Ryzen HD Audio Controller Stereo Microphone', 'Ryzen HD Audio Controller Digital Microphone']"
     },
     {
       "name": "(г) имена микрофонов человеческие",

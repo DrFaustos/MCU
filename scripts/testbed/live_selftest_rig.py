@@ -74,19 +74,24 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 RIG = REPO / "tmp" / "rig"
-BIN_SRC = RIG / "bin" / "MCU-h323-debug"
+# Серия релизов: по умолчанию h323. Sip-регрессия (тот же док на MCU-sip-
+# ассете) запускается без правки файла: RIG_ASSET_PREFIX=MCU-sip
+# RIG_EXPECTED_VERSION=0.3.5-sip. Раскладка общая; разойдётся — --map.
+ASSET_PREFIX = os.environ.get("RIG_ASSET_PREFIX", "MCU-h323")
+EXPECTED_VERSION = os.environ.get("RIG_EXPECTED_VERSION", "0.3.9-h323")
+                 # заголовок окна обязан совпасть; вотчер передаёт
+                 # RIG_EXPECTED_VERSION=<тег без v>
+RELEASE_URL = ("https://github.com/DrFaustos/MCU/releases/download/"
+               f"v{EXPECTED_VERSION}/{ASSET_PREFIX}-debug")  # запаска
+RELEASE_LIST = "https://api.github.com/repos/DrFaustos/MCU/releases?per_page=1"
+BIN_SRC = RIG / "bin" / f"{ASSET_PREFIX}-debug"
 RUN = RIG / "run"
-BIN_RUN = RUN / "MCU-h323-debug"
+BIN_RUN = RUN / f"{ASSET_PREFIX}-debug"
+BIN_NAME = BIN_RUN.name
 LOG_PATH = RUN / "mcu.log"          # пилон пишет mcu.log рядом с бинарём
 SANDBOX = RIG / "sandbox"
 CONTAINERFILE = Path(__file__).resolve().parent / "rig-x" / "Containerfile"
 XSOCK_DIR = Path("/run/user/1000") / "mcu-rig-x11"
-RELEASE_URL = ("https://github.com/DrFaustos/MCU/releases/download/"
-               "v0.3.9-h323/MCU-h323-debug")   # запаска, если API недоступен
-RELEASE_LIST = "https://api.github.com/repos/DrFaustos/MCU/releases?per_page=1"
-EXPECTED_VERSION = os.environ.get("RIG_EXPECTED_VERSION", "0.3.9-h323")
-                 # заголовок окна обязан совпасть; вотчер передаёт
-                 # RIG_EXPECTED_VERSION=<тег без v>
 
 
 def latest_release_url() -> str:
@@ -101,7 +106,7 @@ def latest_release_url() -> str:
         data = _j.loads(r.stdout.decode("utf-8", "replace"))
         if isinstance(data, list) and data:
             for a in data[0].get("assets", []):
-                if str(a.get("name", "")).startswith("MCU-h323"):
+                if str(a.get("name", "")).startswith(ASSET_PREFIX):
                     return a["browser_download_url"]
     except Exception:  # noqa: BLE001
         pass
@@ -124,7 +129,9 @@ COMBO_MIC = (700, 606)              # селектор микрофона (ст�
 COMBO_CAMERA = (700, 452)           # селектор камеры
 PREVIEW_REGION = (36, 100, 610, 640)   # x, y, w, h: сетка видео (превью)
 
-CALIB = RIG / "calibrated.json"
+CALIB = RIG / f"calibrated_{ASSET_PREFIX}.json"   # своя калибровка на серию
+if not CALIB.exists():
+    CALIB = RIG / "calibrated.json"
 if CALIB.exists():                     # приоритет: env > откалиброванное > дефолт
     _c = json.loads(CALIB.read_text(encoding="utf-8"))
     for _k in ("BTN_CAMERA", "BTN_MICMON", "COMBO_MIC", "COMBO_CAMERA", "PREVIEW_REGION"):
@@ -511,14 +518,14 @@ class App:
             except subprocess.TimeoutExpired:
                 pass
         # страховка: по точному имени процесса (pgrep -x не матчит сам себя)
-        left = sh(["pgrep", "-x", "MCU-h323-debug"]).stdout.split()
+        left = sh(["pgrep", "-x", BIN_NAME]).stdout.split()
         for pid in left:
             try:
                 os.kill(int(pid), signal.SIGKILL)
             except (ProcessLookupError, ValueError):
                 pass
         time.sleep(0.5)
-        still = sh(["pgrep", "-x", "MCU-h323-debug"]).stdout.split()
+        still = sh(["pgrep", "-x", BIN_NAME]).stdout.split()
         self.log(f"пилон остановлен; процессов бинаря осталось: {len(still)}")
 
 
@@ -967,6 +974,7 @@ def main() -> int:
             sh(["pactl", "set-default-source", name], errors="ignore")
 
         close_ev = 0                      # «самопрослушивание отключено»
+        close_na = 0                      # «активного самопрослушивания нет»
         digital = False
         orig_src = pactl_default_source()
         sink = pw_sink()
@@ -1111,27 +1119,67 @@ def main() -> int:
                     max(lv_base, default=-1.0), max(lv_tone, default=-1.0),
                     lv_tone)
 
+        def wm_delete(win) -> bool:
+            """Настоящий WM_DELETE_WINDOW: у python-xlib НЕТ delete_window()
+            (мёртвый вызов под except давал «закрытие-призрак»: окно living,
+            хуки не стреляли, док врал). Шлём ClientMessage сами."""
+            from Xlib import protocol
+            try:
+                protos = win.get_wm_protocols() or []
+            except Exception:
+                protos = []
+            delw = x.d.intern_atom("WM_DELETE_WINDOW")
+            if delw not in protos:
+                V.info("(в) окно не объявляет WM_DELETE_WINDOW — fallback-и")
+            try:
+                ev = protocol.client.EventClientMessage(
+                    display=x.d, window=win.id,
+                    client_type=x.d.intern_atom("WM_PROTOCOLS"),
+                    data=protocol.client.EventData(
+                        ("window", "atom", "timestamp", 32,
+                         [win.id, delw, x.X.CurrentTime])),
+                    format=32)
+                ev.send_event(win, event_mask=0)
+                x.d.sync()
+                return True
+            except Exception:
+                return False
+
         def close_monitor():
-            """Закрыть ПО-НАСТОЯЩЕМУ: WM_DELETE вызывает closeEvent — только
-            он снимает самопрослушивание (Alt+F4 срабатывает не всегда, а
-            hideleave-стиль leaving окно живым). Проверяем исчезновение окна и
-            считаем маркер «самопрослушивание отключено»."""
-            nonlocal close_ev
+            """Закрыть ПО-НАСТОЯЩЕМУ, тремя средствами по нарастающей:
+            WM_DELETE_WINDOW (closeEvent), Esc (QDialog.reject → hideEvent +
+            finished — слои 2 и 3 лида), Alt+F4. После каждого — проверка
+            исчезновения (map_state) и счёт маркеров снятия: «самопрослушивание
+            отключено» (сняли) / «активного самопрослушивания нет» (дошло, но
+            нечего снимать). Ни одного маркера = закрытие до хуков не дошло."""
+            nonlocal close_ev, close_na
             if mon is None:
                 return
             m = lg.mark()
-            try:
-                mon.delete_window()
-            except Exception:
-                pass
-            x.d.sync()
-            gone = False
-            for _ in range(10):
+
+            def markers() -> tuple[int, int]:
+                s = lg.since(m)
+                return (s.count("самопрослушивание отключено"),
+                        s.count("активного самопрослушивания нет"))
+
+            def settled() -> bool:
+                gone = x.window_by_name(MONITOR_NAME)[0] is None
+                return gone or markers() != (0, 0)
+
+            wm_delete(mon)
+            for _ in range(8):
                 time.sleep(0.4)
-                if x.window_by_name(MONITOR_NAME)[0] is None:
-                    gone = True
+                if settled():
                     break
-            if not gone:                      # упрямый WM — Alt+F4
+            if not settled():
+                x.d.set_input_focus(mon, x.X.RevertToParent, x.X.CurrentTime)
+                x.d.sync()
+                x.keys(0xff1b)              # Esc — reject() QDialog
+                for _ in range(8):
+                    time.sleep(0.4)
+                    if settled():
+                        break
+            if not settled():
                 x.d.set_input_focus(mon, x.X.RevertToParent, x.X.CurrentTime)
                 x.d.sync()
                 alt = x.kc(0xffe9)
@@ -1141,10 +1189,11 @@ def main() -> int:
                     x.xtest.fake_input(x.d, ev, key)
                 for _ in range(8):
                     time.sleep(0.4)
-                    if x.window_by_name(MONITOR_NAME)[0] is None:
-                        gone = True
+                    if settled():
                         break
-            close_ev += lg.since(m).count("самопрослушивание отключено")
+            a, b = markers()
+            close_ev += a
+            close_na += b
 
         # Стартовое (дефолтное) устройство меряем ПЕРВЫМ: с самопрослушиванием
         # v0.3.8 именно «системный дефолт» отвечает владельцу «слышу ли себя»;
@@ -1195,7 +1244,13 @@ def main() -> int:
             tried.append((i, lt))
             close_monitor()
             mon = None
-            if lt >= 0.05:
+            # Живость: телеметрия уровня (h323-серия) ИЛИ — в сериях без
+            # INFO «mic-monitor: level=» (sip-линия: lt всегда -1) — подпись
+            # бинаря «звук=реальный» при digital-петле. Честность при этом
+            # не падает: (в) всё равно решают пиксели — тон обязан двигать
+            # бар на выбранном индексе, иначе вердикт красный.
+            sound_real = "звук=реальный" in port
+            if lt >= 0.05 or (digital and lt < 0.0 and sound_real):
                 live.append((i, port, lt))
                 if len(live) >= need:
                     break
@@ -1240,9 +1295,14 @@ def main() -> int:
         self_listen = "самопрослушивание подключено" in lg.since(mark_boot)
         live_count = (1 if tone_ok(r_boot) else 0) \
             + sum(1 for rr in (r1, r2) if tone_ok(rr))
+        # снятие самопрослушивания: первое закрытие ОБЯЗАНО дать
+        # «самопрослушивание отключено» (иначе окно не снимает петлю и
+        # владелец слышит себя до конца жизни приложения — репорт v0.3.8);
+        # повторные закрытия переиспользованного окна дают «нет активного»
+        teardown_ok = (not self_listen) or close_ev >= 1
         reds += not V.add(
             "(в) тон 440 Гц двигает монитор на двух микрофонах",
-            live_count >= need,
+            live_count >= need and teardown_ok,
             f"boot/default: фон {r_boot[0]}px/{r_boot[2]:.3f}lvl → "
             f"тон {r_boot[1]}px/{r_boot[3]:.3f}lvl"
             + (f" | mic1 [{mic1_desc}]: фон {r1[0]}px/{r1[2]:.3f}lvl → "
@@ -1252,9 +1312,11 @@ def main() -> int:
                f"тон {r2[1]}px/{r2[3]:.3f}lvl" if mic2_desc != "не выбран"
                else "")
             + f"; живых раундов {live_count} из {need}; "
-            + f"самопрослушивание в логе: {'есть' if self_listen else 'НЕТ'}"
-            + f" (отключений при закрытиях: {close_ev}); "
-            + f"тон {'digital' if digital else 'акустический'}; "
+            + (f"самопрослушивание: снято {close_ev}, нечего снимать "
+               f"{close_na}" + ("" if teardown_ok else
+                                " — ЗАКРЫТИЕ НЕ СНЯЛО ПЕТЛЮ")
+               if self_listen else "самопрослушивание в логе: НЕТ")
+            + f"; тон {'digital' if digital else 'акустический'}; "
             + f"watcher: {watcher_mics}")
         restore_source()
 
@@ -1336,8 +1398,8 @@ def main() -> int:
             app.stop()
         if x:
             x.close()
-        left = sh(["pgrep", "-x", "MCU-h323-debug"]).stdout.split()
-        V.info(f"пост-уборка: процессов MCU-h323-debug осталось {len(left)}, "
+        left = sh(["pgrep", "-x", BIN_NAME]).stdout.split()
+        V.info(f"пост-уборка: процессов {BIN_NAME} осталось {len(left)}, "
                f"paplay: {len(sh(['pgrep','-x','paplay']).stdout.split())}")
         sweep_mei(V.info)      # /tmp/_MEI* от крашнутых прогонов — тоже мусор
         try:
